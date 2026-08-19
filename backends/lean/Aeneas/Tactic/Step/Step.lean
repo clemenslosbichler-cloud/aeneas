@@ -873,6 +873,20 @@ def introOutputs (info : SpecInfo) (args : Args) (fExpr : Expr) (stepState : Ste
 
   pure (some { goal := ← getMainGoal, outputs := introducedVars, stepState })
 
+/-- Attempt to solve a main goal with the precondition-solving tactic, returning
+the updated main goal if it was not solved. -/
+def trySolveGoal
+    (solvePreconditionTac : Option StepGrindState → TacticM Unit)
+    (mainGoal : Option MainGoal) : TacticM (Option MainGoal) := do
+  withTraceNode `Step (fun _ => pure m!"trySolveGoal") do
+  match mainGoal with
+  | none => pure none
+  | some mg =>
+    match ← Tactic.run mg.goal (solvePreconditionTac mg.stepState.grindState?) with
+    | [] => pure none
+    | [goal] => pure (some { mg with goal })
+    | goals => throwError "Solving a goal produced {goals.length} goals"
+
 /-- Attempt to solve the preconditions.
 
     We do this in several phases:
@@ -1027,6 +1041,11 @@ def stepWith (info : SpecInfo) (lifting : Option LiftingInfo) (args : Args) (isL
       trace[Step] "{mainGoal.goal}"
   -- If inferPost is enabled, try to infer the postcondition.
   let mainGoal ← inferPostMainGoal args mainGoal
+  -- If mono rule, then run the same solver used for bind's preconditions.
+  -- TODO: do we want the second guard?
+  let mainGoal ←
+    if isLet || info.discharge_tactic.isNone then pure mainGoal
+    else trySolveGoal args.solvePreconditionTac mainGoal
   /- Put everything together -/
   let newNonPropGoals ← newNonPropGoals.filterM fun mvar => not <$> mvar.isAssigned
   pure ({ unassignedVars := newNonPropGoals.toArray, preconditions := newPropGoals.toArray, mainGoal })
@@ -1341,8 +1360,19 @@ def evalStepCore (config : Config) (keepPretty : Option Name) (withArg : Option 
       g.assign (← Async.inlineFreshProofs env (← instantiateMVarsProfiling g') (rec := true))
     ]
 
+  /- **The specification's discharge tactic**: -/
+  let dischargeTac : List (TacticM Unit) ← do
+    let (info, _) ← getSpecInfoArgs (← instantiateMVars (← getMainTarget))
+    match info.discharge_tactic with
+    | none => pure []
+    | some tac => pure [
+        withTraceNode `Step
+          (fun _ => pure m!"Attempting to solve with the discharge tactic: `{tac}`") do
+        evalTactic tac
+      ]
+
   /- **Putting everything together** -/
-  let allTacs := simpTac ++ grindTac ++ scalarTac ++ byTac
+  let allTacs := simpTac ++ grindTac ++ scalarTac ++ dischargeTac ++ byTac
   -- Try threaded `Grind.solve` first when available (uses warm e-graph + fresh sstates)
   let threadedGrindTac (gs : Step.StepGrindState) : TacticM Unit := do
     withTraceNode `Step (fun _ => pure m!"Attempting grind discharge (threaded e-graph)") do

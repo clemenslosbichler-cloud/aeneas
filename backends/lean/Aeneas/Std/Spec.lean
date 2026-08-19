@@ -25,6 +25,11 @@ structure SpecInfo where
   mk_spec_bind : Name
   mk_spec_bind_skip_args : Nat
 
+  /-- Fallback for bind preconditions.
+      When set, it also enables precondition solving on mono goals.
+      Failure leaves the goal unchanged. -/
+  discharge_tactic : Option (TSyntax `tactic) := none
+
   uncurry_elim_tactics : Array Lean.Name := #[]
   intro_tactic : Option (TSyntax `tactic) := none
   qimp_elim_tactics : Array Lean.Name := #[]
